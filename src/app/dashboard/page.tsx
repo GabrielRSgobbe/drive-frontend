@@ -1,38 +1,74 @@
 'use client'
 
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { listFiles, FileItem, uploadFile, deleteFile } from '@services/files'
-import { Header } from 'src/components/layout/Header'
 import styled from 'styled-components'
+import { Header } from 'src/components/layout/Header'
+
+import {
+  listFiles,
+  uploadFile,
+  deleteFile,
+  downloadFile,
+  type FileItem,
+} from '@services/files'
+
+import { FileGrid } from '@components/files/FileGrid'
+import { FileDetailsPanel } from '@components/files/FileDetailsPanel'
+import { DeleteConfirmModal } from '@components/files/DeleteConfirmModal'
 
 export default function DashboardPage() {
   const router = useRouter()
 
+  // ===============================
+  // Estados principais
+  // ===============================
   const [files, setFiles] = useState<FileItem[]>([])
   const [loading, setLoading] = useState(true)
 
+  // Upload
   const [uploading, setUploading] = useState(false)
-  const [uploadError, setUploadError] = useState('')
 
+  // Erros gerais (upload/download/delete)
+  const [error, setError] = useState('')
+
+  // Delete (controle de loading + modal)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [fileToDelete, setFileToDelete] = useState<FileItem | null>(null)
+
+  // UI/UX
+  const [query, setQuery] = useState('')
+  const [selectedFile, setSelectedFile] = useState<FileItem | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   // ===============================
-  // Recarregar lista de arquivos
+  // Filtro de busca (client-side)
+  // ===============================
+  const filteredFiles = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return files
+    return files.filter(f => f.originalName.toLowerCase().includes(q))
+  }, [files, query])
+
+  // ===============================
+  // Busca lista de arquivos na API
+  // - Também valida seleção atual (se arquivo sumiu, limpa)
   // ===============================
   async function refreshFiles() {
     const data = await listFiles()
     setFiles(data.items)
+
+    setSelectedFile(prev =>
+      prev && data.items.some(f => f.id === prev.id) ? prev : null
+    )
   }
 
   // ===============================
-  // Verifica token e carrega arquivos
+  // Protege rota + carrega arquivos ao entrar no dashboard
   // ===============================
   useEffect(() => {
     const token = localStorage.getItem('token')
-
     if (!token) {
       router.replace('/login')
       return
@@ -44,6 +80,7 @@ export default function DashboardPage() {
       } catch (err) {
         console.error(err)
 
+        // Se der erro (ex: 401), limpa sessão e volta pro login
         localStorage.removeItem('token')
         localStorage.removeItem('userEmail')
         router.replace('/login')
@@ -56,15 +93,15 @@ export default function DashboardPage() {
   }, [router])
 
   // ===============================
-  // Abrir seletor de arquivo
+  // Abrir seletor de upload (input hidden)
   // ===============================
   function handleClickUpload() {
-    setUploadError('')
+    setError('')
     fileInputRef.current?.click()
   }
 
   // ===============================
-  // Enviar arquivo
+  // Upload (POST /files)
   // ===============================
   async function handleSelectFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
@@ -72,46 +109,84 @@ export default function DashboardPage() {
 
     try {
       setUploading(true)
-      setUploadError('')
+      setError('')
 
       await uploadFile(file)
-
-      // Recarrega lista após upload
       await refreshFiles()
 
-      // permite selecionar o mesmo arquivo novamente
+      // Permite selecionar o mesmo arquivo novamente
       e.target.value = ''
     } catch (err: any) {
       console.error(err)
-      setUploadError(err?.message ?? 'Erro ao enviar arquivo')
+      setError(err?.message ?? 'Erro ao enviar arquivo')
     } finally {
       setUploading(false)
     }
   }
 
   // ===============================
-  // Excluir arquivo
+  // Download (GET /files/{id}/download)
   // ===============================
-  async function handleDelete(fileId: string) {
-    const ok = confirm('Deseja realmente excluir este arquivo?')
-    if (!ok) return
-
+  async function handleDownload(file: FileItem) {
     try {
-      setDeletingId(fileId)
-      setUploadError('')
+      setError('')
+      const blob = await downloadFile(file.id)
 
-      await deleteFile(fileId)
-
-      // Recarrega lista após delete
-      await refreshFiles()
+      // Força download no navegador
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = file.originalName || 'arquivo'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
     } catch (err: any) {
       console.error(err)
-      setUploadError(err?.message ?? 'Erro ao excluir arquivo')
+      setError(err?.message ?? 'Erro ao baixar arquivo')
+    }
+  }
+
+  // ===============================
+  // Delete - fluxo em 2 etapas
+  // 1) requestDelete: abre modal e guarda o arquivo selecionado
+  // 2) confirmDelete: executa o DELETE na API
+  // ===============================
+  function requestDelete(file: FileItem) {
+    setError('')
+    setFileToDelete(file)
+  }
+
+  function cancelDelete() {
+    setFileToDelete(null)
+  }
+
+  async function confirmDelete() {
+    if (!fileToDelete) return
+
+    try {
+      setDeletingId(fileToDelete.id)
+      setError('')
+
+      await deleteFile(fileToDelete.id)
+      await refreshFiles()
+
+      // Se o arquivo excluído era o selecionado, limpa painel
+      setSelectedFile(prev => (prev?.id === fileToDelete.id ? null : prev))
+
+      // Fecha modal
+      setFileToDelete(null)
+    } catch (err: any) {
+      console.error(err)
+      setError(err?.message ?? 'Erro ao excluir arquivo')
     } finally {
       setDeletingId(null)
     }
   }
 
+  // ===============================
+  // UI
+  // ===============================
   if (loading) return <div style={{ padding: 24 }}>Carregando...</div>
 
   return (
@@ -120,15 +195,20 @@ export default function DashboardPage() {
 
       <Main>
         <Card>
+          {/* Barra superior: busca + upload */}
           <TopBar>
-            <Title>Seus arquivos</Title>
+            <SearchInput
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder="Pesquisar no seu Drive"
+            />
 
             <UploadButton
               type="button"
               onClick={handleClickUpload}
               disabled={uploading}
             >
-              {uploading ? 'Enviando...' : 'Upload'}
+              {uploading ? 'Enviando...' : 'Novo arquivo'}
             </UploadButton>
 
             <HiddenInput
@@ -138,34 +218,72 @@ export default function DashboardPage() {
             />
           </TopBar>
 
-          {uploadError && <ErrorText>{uploadError}</ErrorText>}
+          {/* Mensagens de erro */}
+          {error && <ErrorText>{error}</ErrorText>}
 
-          {files.length === 0 ? (
-            <Empty>Nenhum arquivo encontrado.</Empty>
-          ) : (
-            files.map(file => (
-              <FileRow key={file.id}>
-                <FileInfo>
-                  <FileName>{file.originalName}</FileName>
-                  <FileMeta>
-                    {file.contentType} • {file.sizeInBytes} bytes
-                  </FileMeta>
-                </FileInfo>
+          {/* Corpo: lista/grid + painel lateral */}
+          <Content>
+            <FilesArea>
+              {filteredFiles.length === 0 ? (
+                <EmptyState>
+                  <EmptyIconCircle>
+                    <svg width="64" height="64" viewBox="0 0 24 24" fill="none">
+                      <path
+                        d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-6Z"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                      />
+                      <path
+                        d="M14 2v6h6"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                      />
+                      <path
+                        d="M9 14l6 6M15 14l-6 6"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                      />
+                    </svg>
+                  </EmptyIconCircle>
 
-                <Actions>
-                  <DeleteButton
-                    type="button"
-                    onClick={() => handleDelete(file.id)}
-                    disabled={deletingId === file.id}
-                  >
-                    {deletingId === file.id ? 'Excluindo...' : 'Excluir'}
-                  </DeleteButton>
-                </Actions>
-              </FileRow>
-            ))
-          )}
+                  <EmptyTitle>Nenhum arquivo encontrado.</EmptyTitle>
+                  <EmptySubtitle>
+                    Tente alterar os filtros ou fazer upload de um novo arquivo.
+                  </EmptySubtitle>
+                </EmptyState>
+              ) : (
+                <FileGrid
+                  files={filteredFiles}
+                  selectedId={selectedFile?.id ?? null}
+                  onSelect={setSelectedFile}
+                />
+              )}
+            </FilesArea>
+
+            {/* Painel lateral (detalhes + ações) */}
+            <FileDetailsPanel
+              file={selectedFile}
+              deleting={!!selectedFile && deletingId === selectedFile.id}
+              onDownload={handleDownload}
+              onDelete={(id) => {
+                // abre o modal usando o arquivo selecionado (mais UX)
+                if (!selectedFile) return
+                if (selectedFile.id !== id) return
+                requestDelete(selectedFile)
+              }}
+            />
+          </Content>
         </Card>
       </Main>
+
+      {/* Modal de confirmação de delete (substitui o confirm/alert) */}
+      <DeleteConfirmModal
+        open={!!fileToDelete}
+        fileName={fileToDelete?.originalName}
+        loading={!!fileToDelete && deletingId === fileToDelete.id}
+        onCancel={cancelDelete}
+        onConfirm={confirmDelete}
+      />
     </>
   )
 }
@@ -191,13 +309,24 @@ const TopBar = styled.div`
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: ${({ theme }) => theme.padding.p4};
   margin-bottom: ${({ theme }) => theme.padding.p5};
 `
 
-const Title = styled.h1`
-  margin: 0;
-  font-size: 22px;
+const SearchInput = styled.input`
+  flex: 1;
+  max-width: 520px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid ${({ theme }) => theme.colors.borders.gray};
+  background: #0f0f0f;
   color: ${({ theme }) => theme.colors.text.primary};
+  padding: 0 ${({ theme }) => theme.padding.p4};
+  outline: none;
+
+  &::placeholder {
+    color: ${({ theme }) => theme.colors.text.secondary};
+  }
 `
 
 const UploadButton = styled.button`
@@ -229,52 +358,46 @@ const ErrorText = styled.p`
   font-size: 14px;
 `
 
-const Empty = styled.p`
-  color: ${({ theme }) => theme.colors.text.secondary};
-`
+const Content = styled.div`
+  display: grid;
+  grid-template-columns: 1fr 360px;
+  gap: ${({ theme }) => theme.padding.p6};
 
-const FileRow = styled.div`
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: ${({ theme }) => theme.padding.p3} 0;
-  border-bottom: 1px solid ${({ theme }) => theme.colors.borders.gray};
-
-  &:last-child {
-    border-bottom: none;
+  @media (max-width: 980px) {
+    grid-template-columns: 1fr;
   }
 `
 
-const FileInfo = styled.div`
-  display: flex;
-  flex-direction: column;
+const FilesArea = styled.div``
+
+const EmptyState = styled.div`
+  min-height: 420px;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: ${({ theme }) => theme.padding.p7};
 `
 
-const FileName = styled.span`
-  font-size: 14px;
+const EmptyIconCircle = styled.div`
+  width: 140px;
+  height: 140px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: ${({ theme }) => theme.colors.primary};
+  color: white;
+  margin-bottom: ${({ theme }) => theme.padding.p5};
+`
+
+const EmptyTitle = styled.div`
+  font-size: 18px;
+  font-weight: 700;
   color: ${({ theme }) => theme.colors.text.primary};
 `
 
-const FileMeta = styled.span`
-  font-size: 12px;
+const EmptySubtitle = styled.div`
+  margin-top: ${({ theme }) => theme.padding.p2};
+  font-size: 13px;
   color: ${({ theme }) => theme.colors.text.secondary};
-`
-
-const Actions = styled.div`
-  display: flex;
-  gap: ${({ theme }) => theme.padding.p3};
-`
-
-const DeleteButton = styled.button`
-  background: transparent;
-  border: 1px solid #dc2626;
-  color: #dc2626;
-  padding: ${({ theme }) => theme.padding.p2} ${({ theme }) => theme.padding.p4};
-  border-radius: ${({ theme }) => theme.borderRadius.button};
-  cursor: pointer;
-
-  &:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
+  max-width: 420px;
 `

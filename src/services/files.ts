@@ -39,17 +39,18 @@ export async function deleteFile(id: string) {
 }
 
 
-export async function downloadFile(id:string) {
+export async function downloadFile(id: string) {
   const baseURL = process.env.NEXT_PUBLIC_API_URL
   const token = localStorage.getItem('token')
 
-  const res = await fetch (`${baseURL}/files/${id}`,{
-    headers : {
-      Authorization: `Bearer ${token}`
-    }
+  const res = await fetch(`${baseURL}/files/${id}/download`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
   })
-  
-  if (!res.ok) throw new Error (`Erro ao baixar arquivo`)
+
+  if (!res.ok) throw new Error('Erro ao baixar arquivo')
 
   return res.blob()
 }
+

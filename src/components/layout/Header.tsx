@@ -2,6 +2,8 @@
 
 import styled from 'styled-components'
 import { useRouter } from 'next/navigation'
+import Image from 'next/image'
+import SoftableLogo from '../../assets/imagens/SoftableLogo.png'
 
 const Wrapper = styled.header`
   width: 100%;
@@ -20,8 +22,8 @@ const Content = styled.div`
 `
 
 const Brand = styled.div`
-  font-weight: 700;
-  font-size: 16px;
+  display: flex;
+  align-items: center;
 `
 
 const Right = styled.div`
@@ -62,7 +64,14 @@ export function Header() {
   return (
     <Wrapper>
       <Content>
-        <Brand>Drive</Brand>
+        <Brand>
+          <img
+            src="/softable.png"
+            alt='Softable'
+            height={60}
+            style={{display: 'block'}}
+          />
+        </Brand>
 
         <Right>
           <User>{email ? `Logado como: ${email}` : ''}</User>
